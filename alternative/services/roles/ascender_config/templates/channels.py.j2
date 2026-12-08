@@ -1,2 +1,9 @@
 # {{ ansible_managed }}
 BROADCAST_WEBSOCKET_SECRET = {{ ascender_websocket_secret_effective | to_json }}
+
+# Every Ascender process must encrypt channel-layer messages with the same key.
+# ascender/settings/defaults.py builds CHANNEL_LAYERS with a per-process random
+# SECRET_KEY fallback before /etc/tower/settings.py loads the real SECRET_KEY,
+# which makes each worker unable to decrypt messages from the others
+# (cryptography.fernet.InvalidToken -> WebSocket 1006 reconnect loop).
+CHANNEL_LAYERS['default']['CONFIG']['symmetric_encryption_keys'] = [SECRET_KEY]

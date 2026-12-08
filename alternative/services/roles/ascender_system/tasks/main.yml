@@ -4,26 +4,46 @@
     name: dnf-plugins-core
     state: present
 
+# CRB carries build dependencies on EL9 and EL10. The repo id is "crb" on
+# Rocky/Alma and "codeready-builder-for-rhel-<major>-<arch>-rpms" on RHEL.
 - name: Enable the CRB repository (build dependencies live there)
-  ansible.builtin.command: dnf config-manager --set-enabled crb
+  ansible.builtin.command:
+    argv:
+      - dnf
+      - config-manager
+      - --set-enabled
+      - "{{ 'codeready-builder-for-rhel-' ~ ansible_facts['distribution_major_version'] ~ '-' ~ ansible_facts['architecture'] ~ '-rpms' if ansible_facts['distribution'] == 'RedHat' else 'crb' }}"
   register: _crb
   changed_when: false
+  when:
+    - ansible_facts['os_family'] == 'RedHat'
+    - ansible_facts['distribution_major_version'] | int in [9, 10]
 
+# The COPR only publishes the epel-9 build. EL10's stock rsyslog already has
+# the omhttp module, so it is not needed there.
 - name: Add the ansible/Rsyslog COPR (rsyslog with the omhttp module the log aggregator uses)
   ansible.builtin.get_url:
     url: https://copr.fedorainfracloud.org/coprs/ansible/Rsyslog/repo/epel-9/ansible-Rsyslog-epel-9.repo
     dest: /etc/yum.repos.d/ansible-Rsyslog-epel-9.repo
     mode: "0644"
+  when:
+    - ansible_facts['os_family'] == 'RedHat'
+    - ansible_facts['distribution_major_version'] | int == 9
 
+# EL9 defaults to an older Node.js; EL10 already ships Node.js 22.
 - name: Enable the nodejs 22 module (UI build)
   ansible.builtin.command: dnf -y module enable nodejs:22
   register: _nodejs_module
   changed_when: "'Nothing to do' not in _nodejs_module.stdout"
+  when:
+    - ansible_facts['os_family'] == 'RedHat'
+    - ansible_facts['distribution_major_version'] | int == 9
 
 - name: Install runtime and build packages
   ansible.builtin.dnf:
     name:
       - acl                       # lets Ansible become the awx user for file operations
+      - fuse-overlayfs          # rootless podman storage; kernel overlay is not available to users here
       - gcc
       - gcc-c++
       - gettext
@@ -121,9 +141,76 @@
     - "{{ ascender_home }}/rsyslog/conf.d"
     - "{{ ascender_home }}/public"
     - "{{ ascender_home }}/public/static"
+    - "{{ ascender_home }}/.config/containers"
     - "{{ ascender_home }}/.local/share/containers"
     - "{{ ascender_log_dir }}"
     - "{{ ascender_venv_base }}"
+
+# Hardened system with umask 077 prevents user from accessing
+# /usr/share/rhel/secrets defined in global mounts.conf,
+# so create a user mounts.conf to allow rootless podman to not use the global mounts.conf.
+# Rocky EE image does not need this anyway
+- name: Rootless podman mounts for {{ ascender_user }}
+  ansible.builtin.file:
+    dest: "{{ ascender_home }}/.config/containers/mounts.conf"
+    state: touch
+    owner: "{{ ascender_user }}"
+    group: "{{ ascender_group }}"
+    mode: "0644"
+
+# Rootless podman cannot use the kernel overlay driver on this XFS layout
+# ("overlay is not supported over xfs"), so use fuse-overlayfs for the awx
+# user. Root's storage is untouched.
+- name: Rootless podman storage for {{ ascender_user }}
+  ansible.builtin.copy:
+    dest: "{{ ascender_home }}/.config/containers/storage.conf"
+    content: |
+      [storage]
+      driver = "overlay"
+
+      [storage.options.overlay]
+      mount_program = "/usr/bin/fuse-overlayfs"
+    owner: "{{ ascender_user }}"
+    group: "{{ ascender_group }}"
+    mode: "0644"
+  notify: podman system migrate
+
+# The tree still hard-codes paths under /var/lib/ascender (the rsyslog spool
+# and conf.d directory, the default STATIC_ROOT). Point that name at the
+# role's home so those paths resolve without duplicating the tree.
+- name: Ascender's default data path
+  ansible.builtin.stat:
+    path: /var/lib/ascender
+  register: _ascender_default_home
+
+- name: Ascender's default data directory points at the home directory
+  ansible.builtin.file:
+    src: "{{ ascender_home }}"
+    dest: /var/lib/ascender
+    state: link
+    force: true
+  when:
+    - ascender_home != '/var/lib/ascender'
+    - not _ascender_default_home.stat.exists or _ascender_default_home.stat.islnk
+
+# Ascender computes its log handler filenames from the default LOG_ROOT
+# (/var/log/ascender) at import time, so the default has to resolve even though
+# the role keeps the logs in ascender_log_dir. Some hard-coded paths
+# (/var/log/ascender/rsyslog.err, the profile output) use it too.
+- name: Ascender's default log path
+  ansible.builtin.stat:
+    path: /var/log/ascender
+  register: _ascender_default_log
+
+- name: Ascender's default log directory points at the configured log directory
+  ansible.builtin.file:
+    src: "{{ ascender_log_dir }}"
+    dest: /var/log/ascender
+    state: link
+    force: true
+  when:
+    - ascender_log_dir != '/var/log/ascender'
+    - not _ascender_default_log.stat.exists or _ascender_default_log.stat.islnk
 
 - name: Runtime directories are recreated at boot
   ansible.builtin.copy:
@@ -136,7 +223,7 @@
 - name: Flush handlers so runtime directories exist now
   ansible.builtin.meta: flush_handlers
 
-- name: SELinux lets nginx connect to uwsgi and daphne
+- name: SELinux lets nginx connect to uvicorn
   ansible.posix.seboolean:
     name: httpd_can_network_connect
     state: true

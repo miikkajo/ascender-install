@@ -1,8 +1,13 @@
 ---
+# EL10 has no PostgreSQL AppStream modules; its postgresql-server is already
+# the current release, so only select a module on EL9.
 - name: Enable the postgresql:{{ ascender_pg_version }} module
   ansible.builtin.command: dnf -y module enable postgresql:{{ ascender_pg_version }}
   register: _pg_module
   changed_when: "'Nothing to do' not in _pg_module.stdout"
+  when:
+    - ansible_facts['os_family'] == 'RedHat'
+    - ansible_facts['distribution_major_version'] | int == 9
 
 - name: Install PostgreSQL server
   ansible.builtin.dnf:

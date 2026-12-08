@@ -4,8 +4,8 @@
 
 # --- What to install -----------------------------------------------------------
 ascender_repo: https://github.com/ctrliq/ascender.git
-ascender_version: "25.7.0"          # git tag, branch or commit
-ascender_python: python3.12         # python3.12 for the 25.x releases, python3.14 for main
+ascender_version: "25.6.3"          # git tag, branch or commit
+ascender_python: python3.14         # python3.14 for 25.6.3 and main; older 25.x used python3.12
 ascender_receptor_version: "1.6.8"
 ascender_receptor_arch: "{{ 'arm64' if ansible_facts['architecture'] == 'aarch64' else 'amd64' }}"
 
@@ -38,7 +38,7 @@ ascender_secrets_dir: /etc/tower/.secrets
 ascender_cert_dir: /etc/tower/certs
 ascender_log_dir: /var/log/tower
 ascender_run_dir: /run/ascender     # supervisord socket, receptor socket, pids
-ascender_rsyslog_run_dir: /run/awx-rsyslog   # path is hard-coded in the app's logging config
+ascender_rsyslog_run_dir: /run/ascender-rsyslog   # path is hard-coded in the app's logging config
 # Subordinate uid/gid range for rootless podman (the jobs run in it). The awx
 # account is a system user, so useradd gives it none; the role picks the first
 # free range above every entry already in /etc/subuid and /etc/subgid, never

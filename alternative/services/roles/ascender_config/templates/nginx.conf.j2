@@ -27,11 +27,7 @@ http {
 
     sendfile on;
 
-    upstream uwsgi {
-        server 127.0.0.1:8050;
-    }
-
-    upstream daphne {
+    upstream uvicorn {
         server 127.0.0.1:8051;
     }
 

@@ -53,43 +53,82 @@
   ansible.builtin.set_fact:
     ascender_stopped_for_upgrade: "{{ (ascender_stopped_for_upgrade | default(false)) or (_ascender_stop is not skipped) }}"
 
+# The Makefile creates the venv, so it cannot be pre-created here (make would
+# then skip `python -m venv`). Repair the ownership of one left behind by an
+# earlier root run before make/pip write into it. This runs as root because
+# chown needs CAP_CHOWN; -h stops it following the venv's symlinks into /bin.
+- name: Existing virtualenv belongs to the service user
+  ansible.builtin.command:
+    argv:
+      - chown
+      - -R
+      - -h
+      - "{{ ascender_user }}:{{ ascender_group }}"
+      - "{{ ascender_venv_base }}/ascender"
+  changed_when: false
+  when:
+    - ascender_build_needed
+    - (ascender_venv_base ~ '/ascender') is directory
+
+# The install may be launched from an account with a restrictive umask (for
+# example 077).  Python packages, console scripts and collected static files
+# must remain traversable/readable by the service and nginx.  Set the mask for
+# the complete build and collectstatic block instead of relying on the caller.
 - name: Build and install Ascender
   when: ascender_build_needed
   become: true
   become_user: "{{ ascender_user }}"
+  environment:
+    HOME: "{{ ascender_home }}"
   block:
     - name: Create the virtualenv and install the Python requirements (several minutes)
-      ansible.builtin.command:
-        cmd: make VENV_BASE={{ ascender_venv_base }} PYTHON={{ ascender_python }} requirements_awx
+      ansible.builtin.shell: umask 022; make VENV_BASE={{ ascender_venv_base }} PYTHON={{ ascender_python }} requirements_ascender
+      args:
         chdir: "{{ ascender_src_dir }}"
+        executable: /bin/bash
+      changed_when: true
 
     - name: Install build and supervisor into the virtualenv
-      ansible.builtin.pip:
-        name: [build, supervisor]
-        virtualenv: "{{ ascender_venv }}"
+      ansible.builtin.shell: umask 022; {{ ascender_venv }}/bin/pip install build supervisor
+      args:
+        executable: /bin/bash
+      changed_when: true
 
     - name: Build the UI and the source distribution (several minutes)
-      ansible.builtin.command:
-        cmd: make PYTHON={{ ascender_venv }}/bin/python sdist
+      ansible.builtin.shell: umask 022; make PYTHON={{ ascender_venv }}/bin/python sdist
+      args:
         chdir: "{{ ascender_src_dir }}"
+        executable: /bin/bash
       environment:
         HOME: "{{ ascender_home }}"
+      changed_when: true
 
     - name: Install Ascender into the virtualenv
-      ansible.builtin.command:
-        cmd: "{{ ascender_venv }}/bin/pip install --no-deps --force-reinstall {{ ascender_src_dir }}/dist/ascender.tar.gz"
+      ansible.builtin.shell: umask 022; {{ ascender_venv }}/bin/pip install --no-deps --force-reinstall {{ ascender_src_dir }}/dist/ascender.tar.gz
+      args:
+        executable: /bin/bash
+      changed_when: true
 
-    # An empty settings module is enough for collectstatic and keeps it from
-    # needing the database configuration, which is written later.
+    # collectstatic runs before the real settings file is written, so give it
+    # the paths it needs. An empty module would fall back to the app defaults
+    # (/var/lib/ascender/public/static and friends), which this install does
+    # not use. The database settings are still not needed.
     - name: Collect static files
       ansible.builtin.shell: |
         set -e
-        empty=$(mktemp --suffix=.py)
-        ASCENDER_SETTINGS_FILE=$empty SKIP_SECRET_KEY_CHECK=yes SKIP_PG_VERSION_CHECK=yes \
+        umask 022
+        settings=$(mktemp --suffix=.py)
+        printf "STATIC_ROOT = '%s'\nPROJECTS_ROOT = '%s'\nJOBOUTPUT_ROOT = '%s'\nLOG_ROOT = '%s'\n" \
+          "{{ ascender_home }}/public/static" \
+          "{{ ascender_home }}/projects" \
+          "{{ ascender_home }}/job_status" \
+          "{{ ascender_log_dir }}/" > "$settings"
+        ASCENDER_SETTINGS_FILE=$settings SKIP_SECRET_KEY_CHECK=yes SKIP_PG_VERSION_CHECK=yes \
           {{ ascender_venv }}/bin/ascender-manage collectstatic --noinput --clear
-        rm -f $empty
+        rm -f "$settings"
       args:
         executable: /bin/bash
+      changed_when: true
 
     - name: Record the build stamp
       ansible.builtin.copy:
@@ -98,22 +137,78 @@
         mode: "0644"
       notify: restart ascender
 
+# A caller with umask 077 can leave newly built code and static assets private.
+# Repair access after the build: nginx and same-user workers need traversal and
+# reads, while executable files must remain executable for supervisord and
+# console entry points.  Secrets live under /etc and are not touched here.
+- name: Service directories created by the build are traversable
+  ansible.builtin.command:
+    argv:
+      - find
+      - "{{ ascender_home }}/venv"
+      - "{{ ascender_home }}/public"
+      - "{{ ascender_home }}/src"
+      - -xdev
+      - -type
+      - d
+      - -exec
+      - chmod
+      - a+rx
+      - "{}"
+      - +
+  changed_when: false
+
+- name: Virtualenv files created under a restrictive umask are service-readable
+  ansible.builtin.command:
+    argv:
+      - find
+      - "{{ ascender_home }}/venv"
+      - -xdev
+      - -type
+      - f
+      - -exec
+      - chmod
+      - ug+r
+      - "{}"
+      - +
+  changed_when: false
+
+- name: Static files are readable by nginx
+  ansible.builtin.command:
+    argv:
+      - find
+      - "{{ ascender_home }}/public"
+      - -xdev
+      - -type
+      - f
+      - -exec
+      - chmod
+      - a+r
+      - "{}"
+      - +
+  changed_when: false
+
 # systemd (init_t) may only execute files with an executable type; pip leaves
 # the virtualenv labelled var_lib_t, which fails ExecStart with EACCES.
+# The Makefile creates the real venv as .../venv/ascender and symlinks
+# .../venv/awx to it, so label the real path; systemd resolves the symlink.
 - name: SELinux labels the virtualenv binaries as executables
   community.general.sefcontext:
-    target: "{{ ascender_venv }}/bin(/.*)?"
+    target: "{{ ascender_venv_base }}/ascender/bin(/.*)?"
     setype: bin_t
     state: present
   when: ansible_facts['selinux']['status'] == 'enabled'
-  register: _venv_fcontext
 
-- name: Apply the virtualenv labels
-  ansible.builtin.command: restorecon -R {{ ascender_venv }}/bin
-  when: ansible_facts['selinux']['status'] == 'enabled' and (ascender_build_needed or _venv_fcontext.changed)
-  changed_when: true
+# Apply all registered file contexts, not only the virtualenv exception.
+# Home directories under /var/lib normally inherit var_lib_t; custom labels for
+# public and bin plus default SELinux file contexts must converge in one pass.
+- name: Apply Ascender home SELinux labels
+  ansible.builtin.command: restorecon -R {{ ascender_home }}
+  when:
+    - ansible_facts['selinux']['status'] == 'enabled'
+  changed_when: false
 
-- name: ascender-manage and awx-python on the PATH
+- name: ascender-manage and ascender-python on the PATH
   ansible.builtin.file:
     src: "{{ item.src }}"
     dest: "{{ item.dest }}"
@@ -121,7 +216,8 @@
     force: true
   loop:
     - { src: "{{ ascender_venv }}/bin/ascender-manage", dest: /usr/bin/ascender-manage }
-    - { src: "{{ ascender_src_dir }}/tools/scripts/awx-python", dest: /usr/bin/awx-python }
+    - { src: "{{ ascender_src_dir }}/tools/scripts/ascender-python", dest: /usr/bin/ascender-python }
+    - { src: "{{ ascender_src_dir }}/tools/scripts/ascender-python", dest: /usr/bin/awx-python }
 
 - name: Supervisor helper scripts from the source tree
   ansible.builtin.copy:
@@ -132,3 +228,4 @@
   loop:
     - { src: tools/ansible/roles/dockerfile/files/stop-supervisor, dest: stop-supervisor }
     - { src: tools/scripts/rsyslog-4xx-recovery, dest: rsyslog-4xx-recovery }
+    - { src: tools/scripts/run-rsyslogd, dest: run-rsyslogd }

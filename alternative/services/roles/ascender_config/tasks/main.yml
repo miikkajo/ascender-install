@@ -88,16 +88,6 @@
   no_log: true
   notify: restart ascender
 
-- name: uwsgi.ini from the source tree
-  ansible.builtin.copy:
-    src: "{{ ascender_src_dir }}/tools/ansible/roles/dockerfile/files/uwsgi.ini"
-    dest: "{{ ascender_config_dir }}/uwsgi.ini"
-    remote_src: true
-    owner: root
-    group: "{{ ascender_group }}"
-    mode: "0640"
-  notify: restart ascender
-
 - name: Receptor configuration
   ansible.builtin.template:
     src: receptor.conf.j2

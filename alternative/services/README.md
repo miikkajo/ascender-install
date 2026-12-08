@@ -17,11 +17,11 @@ converges the host and upgrades are a variable change plus a re-run.
 | PostgreSQL 15 | AppStream module `postgresql:15`, local TCP only, scram passwords |
 | Valkey | AppStream package, unix socket `/run/valkey/valkey.sock` shared with the `awx` user |
 | nginx | AppStream package, `/etc/nginx/nginx.conf` templated: 443 with TLS, 80 redirects (or serves, see `ascender_http_mode`) |
-| Ascender | git checkout in `/var/lib/ascender/src`, virtualenv `/var/lib/ascender/venv/ascender` built with the tree's own `make requirements_awx` and `make sdist` (includes the UI build), static files in `/var/lib/ascender/public/static` |
+| Ascender | git checkout in `/var/lib/ascender/src`, virtualenv `/var/lib/ascender/venv/ascender` built with the tree's own `make requirements_ascender` and `make sdist` (includes the UI build), static files in `/var/lib/ascender/public/static` |
 | Processes | one `ascender.service` (user `awx`) running supervisord with the same programs the web, task and rsyslog containers run, plus receptor. Logs in `/var/log/tower/<program>.log` |
 | Receptor | binary from the GitHub release under `/usr/local/lib/receptor-<version>`, config `/etc/receptor/receptor.conf`, control socket `/run/ascender/receptor.sock` |
 | rsyslog | from the `ansible/Rsyslog` COPR (the `omhttp` module the log aggregator needs), run as `awx` by supervisord with the config the app generates |
-| Config | `/etc/tower/settings.py`, `/etc/tower/conf.d/{postgres,channels}.py`, `/etc/tower/SECRET_KEY`, `/etc/tower/uwsgi.ini`, `/etc/tower/supervisord.conf`, `/etc/tower/environment`, certs in `/etc/tower/certs/` |
+| Config | `/etc/tower/settings.py`, `/etc/tower/conf.d/{postgres,channels}.py`, `/etc/tower/SECRET_KEY`, `/etc/tower/supervisord.conf`, `/etc/tower/environment`, certs in `/etc/tower/certs/` |
 | Secrets | generated once into `/etc/tower/.secrets/` (`secret_key`, `websocket_secret`, `admin_password`, `pg_password`) and reused on every run |
 
 ## Requirements
@@ -44,7 +44,7 @@ cp inventory.example inventory      # set the host, ascender_hostname, ascender_
 ```
 
 `setup.sh` passes extra arguments to `ansible-playbook`, so `./setup.sh --check`
-or `./setup.sh -e ascender_version=25.7.0` work; `ansible-playbook install.yml`
+or `./setup.sh -e ascender_version=25.6.3` work; `ansible-playbook install.yml`
 is equivalent once the tooling is in place.
 
 The first run takes 15 to 30 minutes: package installs, the virtualenv build
@@ -60,8 +60,8 @@ the inventory or `group_vars/all.yml`.
 
 | Variable | Default | Purpose |
 | -------- | ------- | ------- |
-| `ascender_version` | `25.7.0` | git tag, branch or commit of `ascender_repo` to install |
-| `ascender_python` | `python3.12` | interpreter the tree targets: `python3.12` for the 25.x releases, `python3.14` for `main`. Rocky 9 ships both as AppStream packages (`python3.<x>` and `python3.<x>-devel`), installed by the system role |
+| `ascender_version` | `25.6.3` | git tag, branch or commit of `ascender_repo` to install |
+| `ascender_python` | `python3.14` | interpreter the tree targets: `python3.14` for 25.6.3 and `main`; older 25.x releases used `python3.12`. Rocky 9 ships both as AppStream packages (`python3.<x>` and `python3.<x>-devel`), installed by the system role |
 | `ascender_hostname` | host FQDN | name users reach the UI with (certificate, CSRF trusted origins) |
 | `ascender_allowed_hosts` | `[]` | other names users reach the UI with (an IP address, an alias); added to the CSRF trusted origins |
 | `ascender_node_name` | host nodename | Instance name in the UI and receptor node id |
